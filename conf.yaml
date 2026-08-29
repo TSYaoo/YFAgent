@@ -1,0 +1,31 @@
+models:
+  default:
+    provider: openai_OR_others
+    model: YOUR_MODEL
+    api_key: YOUR_API_KEY
+    base_url:
+    temperature:
+    max_tokens:
+  router: {provider: openai_OR_others, model: YOUR_MODEL, api_key: YOUR_API_KEY, base_url: , temperature: 0.0, max_tokens: 2048}
+  chat: {provider: openai_OR_others, model: YOUR_MODEL, api_key: YOUR_API_KEY, base_url: , temperature: 0.3, max_tokens: 4096}
+  research: {provider: openai_OR_others, model: YOUR_MODEL, api_key: YOUR_API_KEY, base_url: , temperature: 0.1, max_tokens: 8192}
+  markdown: {provider: openai_OR_others, model: YOUR_MODEL, api_key: YOUR_API_KEY, base_url: , temperature: 0.1, max_tokens: 8192}
+  review: {provider: openai_OR_others, model: YOUR_MODEL, api_key: YOUR_API_KEY, base_url: , temperature: 0.0, max_tokens: 8192}
+  subagent: {provider: openai_OR_others, model: YOUR_MODEL, api_key: YOUR_API_KEY, base_url: , temperature: 0.2, max_tokens: 4096}
+  summary: {provider: openai_OR_others, model:YOUR_MODEL, api_key: YOUR_API_KEY, base_url: , temperature: 0.0, max_tokens: 4096}
+  embedding: {provider: , model: YOUR_MODEL, api_key: YOUR_API_KEY, base_url: }
+agent:
+  subagent_workers: 3
+  models: {router: router, chat: chat, research: research, markdown: markdown, review: review, subagent: subagent, summary: summary, embedding: embedding}
+web: {timeout_seconds: 20}
+output: {directory: ./outputs}
+mcp:
+  enabled: false
+  servers: []
+  # 外部程序工具需实现 JSON Lines：tools/list 和 tools/call 两个方法
+  # - name: postgres
+  #   command: python
+  #   args: [path/to/postgres_mcp_server.py]
+  #   env: {DATABASE_URL: ${DATABASE_URL}}
+memory: {enabled: true}
+skills: {enabled: true, directory: ./skills}
