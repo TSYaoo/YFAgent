@@ -1,31 +1,101 @@
 models:
+  # use 填写任意 LangChain 模型实现的“Python模块:类名”。
+  # params 会原样传给模型构造函数；fields 用于适配不同实现的参数名称。
   default:
-    provider: openai_OR_others
+    use: YOUR_MODEL_CLASS
     model: YOUR_MODEL
     api_key: YOUR_API_KEY
     base_url:
-    temperature:
-    max_tokens:
-  router: {provider: openai_OR_others, model: YOUR_MODEL, api_key: YOUR_API_KEY, base_url: , temperature: 0.0, max_tokens: 2048}
-  chat: {provider: openai_OR_others, model: YOUR_MODEL, api_key: YOUR_API_KEY, base_url: , temperature: 0.3, max_tokens: 4096}
-  research: {provider: openai_OR_others, model: YOUR_MODEL, api_key: YOUR_API_KEY, base_url: , temperature: 0.1, max_tokens: 8192}
-  markdown: {provider: openai_OR_others, model: YOUR_MODEL, api_key: YOUR_API_KEY, base_url: , temperature: 0.1, max_tokens: 8192}
-  review: {provider: openai_OR_others, model: YOUR_MODEL, api_key: YOUR_API_KEY, base_url: , temperature: 0.0, max_tokens: 8192}
-  subagent: {provider: openai_OR_others, model: YOUR_MODEL, api_key: YOUR_API_KEY, base_url: , temperature: 0.2, max_tokens: 4096}
-  summary: {provider: openai_OR_others, model:YOUR_MODEL, api_key: YOUR_API_KEY, base_url: , temperature: 0.0, max_tokens: 4096}
-  embedding: {provider: , model: YOUR_MODEL, api_key: YOUR_API_KEY, base_url: }
+    requires_api_key: true
+    temperature: 0.1
+    max_tokens: 8192
+    timeout_seconds: 60
+    max_retries: 1
+    fields:
+      model: model
+      api_key: api_key
+      base_url: base_url
+      temperature: temperature
+      max_tokens: max_tokens
+      timeout_seconds: timeout
+      max_retries: max_retries
+    params: {}
+
+  router:
+    extends: default
+    temperature: 0.0
+    max_tokens: 2048
+  chat:
+    extends: default
+    temperature: 0.3
+    max_tokens: 4096
+  research:
+    extends: default
+    temperature: 0.1
+    max_tokens: 8192
+  markdown:
+    extends: default
+    temperature: 0.1
+    max_tokens: 8192
+  review:
+    extends: default
+    temperature: 0.0
+    max_tokens: 8192
+  subagent:
+    extends: default
+    temperature: 0.2
+    max_tokens: 4096
+  summary:
+    extends: default
+    temperature: 0.0
+    max_tokens: 4096
+  vision:
+    extends: default
+    model: YOUR_VISION_MODEL
+    temperature: 0.0
+    max_tokens: 4096
+  embedding:
+    use: YOUR_EMBEDDING_CLASS
+    model: YOUR_EMBEDDING_MODEL
+    api_key: YOUR_API_KEY
+    base_url:
+    requires_api_key: true
+    fields:
+      model: model
+      api_key: api_key
+      base_url: base_url
+    params: {}
+
 agent:
+  max_tool_turns: 12
+  max_tool_result_chars: 12000
+  subagent_max_turns: 8
   subagent_workers: 3
-  models: {router: router, chat: chat, research: research, markdown: markdown, review: review, subagent: subagent, summary: summary, embedding: embedding}
-web: {timeout_seconds: 20}
-output: {directory: ./outputs}
+  models:
+    router: router
+    chat: chat
+    research: research
+    markdown: markdown
+    review: review
+    subagent: subagent
+    summary: summary
+    vision: vision
+    embedding: embedding
+
+web:
+  timeout_seconds: 20
+output:
+  directory: ./outputs
 mcp:
   enabled: false
   servers: []
-  # 外部程序工具需实现 JSON Lines：tools/list 和 tools/call 两个方法
-  # - name: postgres
+  # 外部程序需实现 JSON Lines tools/list 和 tools/call。
+  # - name: database
   #   command: python
-  #   args: [path/to/postgres_mcp_server.py]
+  #   args: [path/to/database_mcp_server.py]
   #   env: {DATABASE_URL: ${DATABASE_URL}}
-memory: {enabled: true}
-skills: {enabled: true, directory: ./skills}
+memory:
+  enabled: true
+skills:
+  enabled: true
+  directory: ./skills

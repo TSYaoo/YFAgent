@@ -1,7 +1,9 @@
-from ..config import load_config
-from ..config.models import create_model
-from ..tools.registry import get_tools
 from ..agent.prompts import SUBAGENT_PROMPT
-def create_subagent(root):
-    config=load_config(root)
-    return config, SUBAGENT_PROMPT, get_tools("subagent", root)
+from ..config import load_config
+from ..tools.registry import ToolRegistry, get_registry
+
+
+def create_subagent(root, registry: ToolRegistry | None = None):
+    config = load_config(root)
+    registry = registry or get_registry(root)
+    return config, SUBAGENT_PROMPT, registry.get_tools("subagent")

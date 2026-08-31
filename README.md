@@ -1,176 +1,124 @@
 # YFAgent
 
-YFAgent 是一个支持多轮会话、网页检索、外部 MCP 工具、并行 SubAgent、长期记忆和 Markdown 文档生成的通用智能 Agent。它不会把每次对话都当作文档任务，而是先由 Router Agent 判断用户意图，再选择合适的业务 Agent。
+YFAgent 是一个基于 LangGraph 和 LangChain 的通用多 Agent 研究助手。它先判断用户意图，再选择聊天、研究、Markdown 生成或审核流程；需要外部资料时可以调用网页搜索、视觉模型、项目文件工具以及 MCP 外部程序。
 
-## 能做什么
+当前版本适合学习多 Agent 架构、构建个人研究助手和继续二次开发。它已经具备完整主链路和自动测试，但仍需要结合具体业务补充认证、服务化部署和更严格的数据权限控制，才能用于生产环境。
 
-- 普通问答、解释概念和连续追问（Chat Agent）
-- 网页资料检索、多来源研究和事实整理（Research Agent）
-- 在明确要求时生成项目文档、研究报告或 Markdown 文件（Markdown Agent）
-- 审核已有文档的事实、引用、结构和遗漏（Review Agent）
-- 将外部 Python、Node.js、Java 等程序注册为 MCP 工具
-- 将研究结果保存为任务记忆，并使用关键词和向量进行检索
-- 会话超过 12 轮时自动生成摘要，后续使用“摘要 + 最近 12 轮 + 相关记忆”继续工作
-- prompt目前只提供简易版本，需要的可自行编写
+## 核心能力
 
-## 运行环境
+- Router Agent 自动判断任务类型，不会每轮都生成文件。
+- Chat、Research、Markdown、Review Agent 可以分别配置模型。
+- Planner 将研究任务拆分为 2～4 个问题，由 SubAgent 线程池并行执行。
+- Agent 使用 ReAct 风格的“模型→工具→模型”循环。
+- Markdown 使用“并行研究→草稿→审核→修订→校验”闭环。
+- MCP 可以把外部 Python、Node.js、Java 等程序动态注册为工具。
+- 图片工具将本地图片编码为多模态消息，交给 Vision 模型分析。
+- MemoryStore 保存任务记忆和长期记忆，使用 BM25 与向量排序融合检索。
+- 第 13、25、37……轮自动调用 Summary Agent 压缩历史。
+- 会话、路由、研究结果、模型状态、工具调用和生成文件均可持久化。
+- 当前为简易可用的prompt，可根据需求修改。
 
-- Python 3.11 或更高版本
-- 可访问所配置的大模型接口
-- 网页搜索使用 `ddgs`；MCP 外部程序按配置单独安装
-
-## 安装与启动
-
-```powershell
-python -m pip install -e .
-python app.py
-```
-
-首次使用前，编辑 [conf.yaml](conf.yaml)，填写每个模型的 `model`、`api_key` 和 `base_url`。没有可用的专用模型时，系统会回退到 `default` 模型。
-
-## 一次任务的执行流程
+## 系统架构
 
 ```text
 用户输入
   ↓
-TaskRunner.handle()
+TaskRunner
   ↓
-Router Agent 读取当前请求和会话上下文
-  ↓
-选择 chat / research / markdown / review
-  ↓
-业务 Agent 调用内置工具、MCP 工具或 SubAgent
-  ↓
-记录模型状态、工具调用和结果
-  ↓
-写入 conversation.json
-  ↓
-研究结果写入 MemoryStore
-  ↓
-第 13、25、37…轮调用 SummaryAgent
-  ↓
-保存 session_summary.md，供下一轮继续使用
+LangGraph
+  ├── route ──→ Chat Agent ──────────────┐
+  ├── route ──→ Research Agent           │
+  │                 ↓                    │
+  │              Planner                 │
+  │                 ↓                    │
+  │       SubAgent 1 / 2 / 3 并行        │
+  ├── route ──→ Markdown Agent           │
+  │                 ↓                    │
+  │        研究 → 草稿 → Review → 修订   │
+  └── route ──→ Review Agent             │
+                                         ↓
+                                      TaskResult
+                                         ↓
+              conversation / memory / log / report
 ```
+
+主流程位于：
+
+- `src/yfagent/tasks/runner.py`：会话和业务流程控制。
+- `src/yfagent/agent/graph.py`：真正参与执行的 LangGraph 状态图。
+- `src/yfagent/agent/router.py`：模型路由和关键词保底路由。
+- `src/yfagent/agent/factory.py`：按 Agent 名称装配模型、工具和 Prompt。
 
 ## Agent 分工
 
-### Router Agent
+| Agent | 职责 | 默认输出 |
+|---|---|---|
+| Router | 识别意图，选择业务 Agent | JSON 路由结果 |
+| Chat | 普通问答、解释和连续追问 | 控制台文本 |
+| Research | 规划问题、并行调查、综合证据 | 研究回答 |
+| Markdown | 研究、生成草稿、审核、修订和保存 | `report.md` |
+| Review | 检查事实、引用、逻辑和代码 | 审核意见 |
+| Summary | 压缩完整会话历史 | `session_summary.md` |
+| Embedding | 为记忆和查询生成向量 | 向量数组 |
+| Vision | 分析本地图片 | 图片分析文本 |
+| SubAgent | 完成一个独立研究问题 | 结构化调查结果 |
 
-文件：`src/yfagent/agent/router.py`
+## 安装
 
-Router 只负责分类，不负责完成任务。它读取当前问题和历史上下文，输出 JSON：
+要求 Python 3.11 或更高版本。
 
-```json
-{"agent":"research","output_mode":"text","reason":"需要检索外部资料"}
+```powershell
+cd D:\YFAgent
+python -m pip install -e .
 ```
 
-如果模型调用失败，会使用关键词进行保底路由。
+安装开发和测试依赖：
 
-### Chat Agent
-
-处理普通问答和连续对话。默认返回文本，不创建 `report.md`。
-
-### Research Agent
-
-负责资料调查。它可以调用网页搜索、MCP 工具和并行 SubAgent，最后合并结果并写入任务记忆。
-
-### Markdown Agent
-
-只有 Router 判断用户明确要求文档、报告、教程或 Markdown 文件时才运行。生成内容保存到当前会话目录的 `report.md`。
-
-### Review Agent
-
-审核已有结果，包括事实、引用、逻辑结构、参数说明和遗漏。
-
-### Summary Agent
-
-每累计 12 轮生成一次会话摘要：第 13、25、37…轮触发。摘要保存到：
-
-```text
-outputs/<session_id>/session_summary.md
+```powershell
+python -m pip install -e ".[dev]"
 ```
 
-### Embedding Agent
+## 厂商无关的模型配置
 
-为记忆内容和搜索查询生成向量。优先使用配置的远程 embedding 模型，调用失败时自动使用本地特征哈希算法，不会因为 embedding 服务不可用而终止任务。
+YFAgent 不绑定任何模型厂商。`models.<name>.use` 使用 `Python模块:类名` 指定任意 LangChain 聊天模型或 Embedding 实现，代码通过 `importlib` 动态加载。
 
-## SubAgent 并行执行
-
-Research Agent 可以把任务拆成多个独立问题。`SubAgentExecutor` 使用 `ThreadPoolExecutor` 并行执行，每个 SubAgent 都有独立的 Prompt、工具调用循环和结果对象，最终由主 Agent 汇总。
-
-## 内置工具
-
-工具位于 `src/yfagent/tools/`：
-
-| 工具 | 用途 |
-|---|---|
-| `web_search` | DuckDuckGo 网页搜索 |
-| `read_text_file` | 读取文本文件 |
-| `create_todo` | 创建任务清单 |
-| `write_markdown` | 写入 Markdown |
-| `inspect_image` | 准备图片分析 |
-| MCP 工具 | 由外部程序动态发现 |
-
-工具执行失败时会记录错误并停用当前工具，继续尝试其他工具。
-
-## MCP 外部程序接入
-
-MCP 外部程序是独立进程，YFAgent 通过 stdin/stdout 传输 JSON Lines。配置示例：
+通用配置结构：
 
 ```yaml
-mcp:
-  enabled: true
-  servers:
-    - name: sqlite
-      command: python
-      args:
-        - examples/sqlite_mcp_server.py
-      env:
-        SQLITE_DB: D:/data/app.db
+models:
+  default:
+    use: 你安装的Python模块:聊天模型类
+    model: 模型服务中的模型名称
+    api_key: 模型服务密钥
+    base_url: 模型服务地址
+    requires_api_key: true
+    fields:
+      model: model
+      api_key: api_key
+      base_url: base_url
+      max_tokens: max_tokens
+    params: {}
+
+  router:
+    extends: default
+    temperature: 0.0
+    max_tokens: 2048
 ```
 
-外部程序需要响应两个方法：
+字段含义：
 
-```json
-{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}
-{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"query","arguments":{"sql":"SELECT 1"}}}
-```
+| 字段 | 作用 |
+|---|---|
+| `use` | LangChain 实现的模块路径和类名 |
+| `extends` | 继承另一个模型配置，只覆盖不同参数 |
+| `model` | 服务端模型 ID |
+| `api_key` | 可直接填写，也可写 `$环境变量名` |
+| `base_url` | 可选的模型服务根地址 |
+| `requires_api_key` | 本地模型可设置为 `false` |
+| `fields` | 将通用字段映射为具体类的构造参数名 |
+| `params` | 原样传给模型类的其他构造参数 |
 
-`tools/list` 返回工具名、描述和参数结构，YFAgent 将其转换为 LangChain `StructuredTool`，然后注入 Chat、Research、Markdown、Review 和 SubAgent。数据库驱动和数据库凭据由外部程序负责，YFAgent 本身不直接连接数据库。
-
-示例程序位于 [examples/sqlite_mcp_server.py](examples/sqlite_mcp_server.py)。
-
-## Memory 与会话恢复
-
-每次启动会话只创建一个会话目录和一个日志文件：
-
-```text
-outputs/<session_id>/
-├── conversation.json       # 完整用户与 Agent 对话
-├── route.json              # 路由结果
-├── research.json           # 研究问题和 SubAgent 结果
-├── session_state.json      # 当前轮数和摘要轮次
-├── session_summary.md      # SummaryAgent 生成的摘要
-├── memory/
-│   ├── working.jsonl       # 当前任务的完整记忆和向量
-│   └── working.md          # 当前任务的可读摘要
-└── logs/session.log        # 模型状态和工具调用日志
-```
-
-重要记忆会追加到项目根目录的 `memory/long_term.jsonl`。重新启动时可以输入历史 `session_id` 恢复会话。
-
-下一轮上下文不是只读取上一轮，而是：
-
-```text
-session_summary.md
-  + conversation.json 最近 12 轮
-  + MemoryStore 相关检索结果
-  + 当前用户请求
-```
-
-## 模型配置
-
-`conf.yaml` 可以为每个 Agent 单独指定模型：
+不同 Agent 只引用逻辑配置名：
 
 ```yaml
 agent:
@@ -182,44 +130,309 @@ agent:
     review: review
     subagent: subagent
     summary: summary
+    vision: vision
     embedding: embedding
 ```
 
-每个模型条目支持：
+下面是可选示例，不是项目默认绑定。
+
+DeepSeek 或其他 OpenAI 兼容接口：
 
 ```yaml
-model: YOUR_MODEL
-api_key: YOUR_API_KEY
-base_url: https://api.openai.com/v1
-temperature: 0.1
-max_tokens: 4096
+use: langchain_openai:ChatOpenAI
+model: deepseek-chat
+api_key: $MODEL_API_KEY
+base_url: https://你的服务地址/v1
 ```
 
-不要把真实密钥提交到 GitHub。运行日志、会话输出、长期记忆、`.env`、`.idea` 和 Python 缓存已经由 `.gitignore` 排除。
+Claude：
 
-## 代码入口
+```yaml
+use: langchain_anthropic:ChatAnthropic
+model: 你的Claude模型名称
+api_key: $MODEL_API_KEY
+fields:
+  api_key: api_key
+  max_tokens: max_tokens
+```
 
-| 文件 | 作用 |
-|---|---|
-| `app.py` | PyCharm 一键启动入口 |
-| `src/yfagent/tasks/runner.py` | 会话主循环和 Agent 调度 |
-| `src/yfagent/agent/factory.py` | 创建各类 Agent |
-| `src/yfagent/agent/router.py` | 意图路由 |
-| `src/yfagent/memory/store.py` | 记忆保存和检索 |
-| `src/yfagent/mcp/manager.py` | MCP 工具发现和转换 |
-| `src/yfagent/subagents/runner.py` | SubAgent 执行和工具循环 |
-| `src/yfagent/tasks/progress.py` | 状态与日志记录 |
+Gemini：
 
-## 故障排查
+```yaml
+use: langchain_google_genai:ChatGoogleGenerativeAI
+model: 你的Gemini模型名称
+api_key: $MODEL_API_KEY
+fields:
+  api_key: google_api_key
+  max_tokens: max_output_tokens
+```
 
-- `模型调用失败`：检查 `conf.yaml` 的 `api_key`、`base_url`、模型名称和网络。
-- `没有进行网页搜索`：确认模型返回了工具调用，并检查 `session.log` 中的工具状态。
-- `MCP 工具没有出现`：确认 `mcp.enabled: true`、命令可执行、外部程序能返回 `tools/list`。
-- `按回车没有反应`：必须在控制台输入任务；空输入会被忽略，输入 `exit` 退出。
-- `embedding 服务不可用`：系统会自动切换到本地向量算法。
+本地 Ollama：
 
-## 开发检查
+```yaml
+use: langchain_ollama:ChatOllama
+model: 你的本地模型名称
+base_url: http://localhost:****
+requires_api_key: false
+```
+
+Embedding 同样使用 `use` 动态指定实现，只要求该类提供 `embed_query()` 方法。安装对应可选依赖：
 
 ```powershell
-python -m compileall -q src app.py examples
+python -m pip install -e ".[openai-compatible]"
+python -m pip install -e ".[anthropic]"
+python -m pip install -e ".[google]"
+python -m pip install -e ".[ollama]"
 ```
+
+只安装实际使用的集成即可，不需要全部安装。
+
+## 启动
+
+在 PowerShell 中：
+
+```powershell
+cd D:\YFAgent
+python app.py
+```
+
+在 PyCharm 中可以直接打开 `app.py`，点击 Run。输入 `exit` 会关闭会话并释放 MCP 外部进程。
+
+如果存在历史会话，程序会提示输入 `session_id`；直接回车会创建新会话。
+
+## Router 如何工作
+
+Router 接收：
+
+```text
+会话摘要 + 最近12轮原始对话 + 当前用户请求
+```
+
+模型应该返回：
+
+```json
+{"agent":"research","output_mode":"text","reason":"需要查询外部资料"}
+```
+
+如果模型不可用、返回内容不是 JSON 或 Agent 名称非法，系统会使用关键词保底路由。
+
+## Research 与 SubAgent 并行
+
+Research Agent 先调用 Planner，要求模型只返回 JSON 数组：
+
+```json
+["研究市场背景", "收集主要产品", "比较核心能力", "总结风险"]
+```
+
+这些问题通过 `ThreadPoolExecutor` 并行执行。每个 SubAgent 拥有独立消息列表和禁用工具集合，但共享一个会话级 ToolRegistry，因此不会反复启动 MCP 外部程序。
+
+单个工具失败只会停用该工具，其他工具和其他 SubAgent 仍然继续。
+
+## Markdown 可靠生成闭环
+
+只有用户明确要求文档时才进入 Markdown 流程：
+
+```text
+Planner 拆分资料需求
+  ↓
+SubAgent 并行收集证据
+  ↓
+Markdown Agent 生成 report_draft.md
+  ↓
+Review Agent 生成 report_review.md
+  ↓
+Markdown Agent 根据审核意见修订
+  ↓
+Markdown Validator 生成 report_validation.json
+  ↓
+保存 report.md
+```
+
+所有文件位于当前会话目录，不会覆盖其他会话。
+
+## 工具系统
+
+内置工具位于 `src/yfagent/tools/`：
+
+| 工具 | 作用 |
+|---|---|
+| `web_search` | 搜索公开网页 |
+| `read_text_file` | 读取项目目录内的 UTF-8 文件 |
+| `create_todo` | 生成任务清单 |
+| `write_markdown` | 在项目目录内写入 `.md` 文件 |
+| `inspect_image` | 使用 Vision 模型分析项目目录内图片 |
+| MCP tools | 动态调用外部程序 |
+
+文件工具会拒绝访问项目目录之外的路径。图片默认限制为 20MB。
+
+## MCP 外部程序
+
+当前 MCP 模块实现的是轻量 JSON Lines stdio 工具桥接，支持 `tools/list` 和 `tools/call`。它不是官方 MCP SDK 的完整 `initialize/resources/prompts` 实现。
+
+配置示例：
+
+```yaml
+mcp:
+  enabled: true
+  servers:
+    - name: sqlite
+      command: python
+      args: [examples/sqlite_mcp_server.py]
+      env:
+        SQLITE_DB: D:/data/app.db
+      timeout_seconds: 30
+```
+
+工具发现请求：
+
+```json
+{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}
+```
+
+工具调用请求：
+
+```json
+{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"query","arguments":{"sql":"SELECT 1"}}}
+```
+
+MCPManager 在一个会话中只启动一次外部程序，并缓存工具定义。MCPClient 使用请求锁、递增请求 ID、响应队列和超时控制；程序退出时会关闭外部进程。
+
+数据库连接代码写在外部程序中。建议数据库账号只授予只读权限，并限制查询时间、返回行数和敏感字段。
+
+## Memory 与上下文
+
+研究结果会写入：
+
+```text
+outputs/<session_id>/memory/working.jsonl
+```
+
+重要性达到阈值的内容还会写入：
+
+```text
+memory/long_term.jsonl
+```
+
+MemoryEntry 使用内容哈希生成 ID，相同记忆不会重复写入。查询时分别计算 BM25 排名和向量相似度排名，再通过 Reciprocal Rank Fusion 合并。
+
+远程 Embedding 不可用时，会自动使用本地特征哈希向量。
+
+## 自动摘要和会话恢复
+
+完整会话始终保存在 `conversation.json`。第 13、25、37……轮生成摘要。Summary 模型失败时使用本地保底摘要，避免上下文无限增长。
+
+后续业务 Agent 的上下文由以下信息组成：
+
+```text
+session_summary.md
+ 最近12轮原始对话
+ 与当前问题相关的 Memory
+ 当前请求
+```
+
+会话目录结构：
+
+```text
+outputs/<session_id>/
+├── conversation.json
+├── route.json
+├── research.json
+├── markdown_research.json
+├── session_state.json
+├── session_summary.md
+├── report_draft.md
+├── report_review.md
+├── report_validation.json
+├── report.md
+├── state.json
+├── memory/
+│   ├── working.jsonl
+│   └── working.md
+└── logs/
+    └── session.log
+```
+
+## 日志
+
+`logs/session.log` 使用 JSON Lines，记录：
+
+- 当前 Agent 和阶段；
+- 每轮模型输入消息数；
+- 模型返回内容；
+- 工具名称和参数；
+- 工具结果预览；
+- MCP 启动错误；
+- Summary 和 Embedding 阶段。
+
+Markdown 最终正文保存在文件中，避免把整篇文档重复写入日志。
+
+## 项目结构
+
+```text
+src/yfagent/
+├── agent/          # Graph、Router、Factory、Prompt、State
+├── config/         # YAML 加载、模型创建和默认回退
+├── errors/         # 统一业务异常
+├── mcp/            # 外部程序配置、客户端和生命周期管理
+├── memory/         # 记忆、Embedding、BM25 和融合检索
+├── subagents/      # 并行执行和独立工具循环
+├── tasks/          # TaskRunner、结果对象、进度日志
+├── tools/          # 内置工具和工具注册中心
+├── validation/     # Markdown、引用和事实校验
+├── observability/  # 事件日志
+├── skills/         # Skill 文件加载
+└── api/            # 调用接口
+```
+
+## 自动测试
+
+运行：
+
+```powershell
+python -m pytest -q
+```
+
+当前测试覆盖：
+
+- Router JSON 解析和关键词回退；
+- LangGraph 指定 Agent 路由；
+- Memory 去重和融合检索；
+- 第 13 轮自动摘要；
+- Workspace 路径越界保护；
+- MCP 外部程序工具发现和调用；
+- 会话持久化。
+
+编译检查：
+
+```powershell
+python -m compileall -q src app.py examples tests
+```
+
+## GitHub 安全
+
+`.gitignore` 已排除：
+
+```text
+.env
+.idea/
+outputs/
+memory/*.jsonl
+memory/*.md
+__pycache__/
+*.pyc
+*.db
+```
+
+提交前仍建议执行：
+
+```powershell
+git status --short
+git diff --check
+```
+
+## 当前边界
+
+- MCP 是轻量 stdio 工具桥接，不是完整官方 MCP 客户端。
+- Memory 使用 JSONL，适合个人项目和中小规模数据；大规模部署应改用 pgvector、Milvus 或其他向量数据库。
+- 当前入口是 CLI，尚未包含用户认证、HTTP API、任务队列和分布式部署。
+- 工具权限已限制在项目目录，但生产环境仍应使用进程隔离、只读数据库账号和审计策略。

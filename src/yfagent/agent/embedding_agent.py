@@ -1,19 +1,26 @@
+from __future__ import annotations
+
+from ..config.models import create_embedding_model
 from ..memory.embeddings import text_embedding
 
+
 class EmbeddingAgent:
-    """优先使用远程 embedding，失败时使用本地向量。"""
-    def __init__(self, config):
+    """使用配置指定的 Embedding 实现，失败时回退到本地特征哈希。"""
+
+    def __init__(self, config: dict):
+        self.config = config
         self.client = None
+        self.last_error = ""
         try:
-            from langchain_openai import OpenAIEmbeddings
-            item = config.get("models", {}).get("embedding", {})
-            key = item.get("api_key")
-            if key and key != "YOUR_API_KEY":
-                self.client = OpenAIEmbeddings(model=item.get("model", "text-embedding-3-small"), api_key=key, base_url=item.get("base_url"))
-        except Exception:
-            self.client = None
-    def embed(self, text):
-        if self.client:
-            try: return list(self.client.embed_query(text))
-            except Exception: self.client = None
+            self.client = create_embedding_model(config, "embedding")
+        except Exception as exc:
+            self.last_error = str(exc)
+
+    def embed(self, text: str) -> list[float]:
+        if self.client is not None:
+            try:
+                return list(self.client.embed_query(text))
+            except Exception as exc:
+                self.last_error = str(exc)
+                self.client = None
         return text_embedding(text)
