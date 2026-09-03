@@ -245,8 +245,24 @@ Markdown Agent 根据审核意见修订
   ↓
 Markdown Validator 生成 report_validation.json
   ↓
-保存 report.md
+通过审核和校验？
+  ├─ 否：回到 Markdown Agent，继续使用搜索、文件或 MCP 工具补证据并修订
+  └─ 是：保存 report.md
 ```
+
+Markdown 生成阶段是一个有界反馈循环：每一轮都允许 Markdown Agent 和 Review Agent
+调用可用工具（包括 MCP 工具），只有 Markdown 校验通过且 Review Agent 明确返回
+“审核结论：通过”才会交付 `report.md`。循环硬上限为 100 轮；达到上限仍未通过时
+任务以 `MARKDOWN_LOOP_LIMIT` 错误结束，并保留最后一轮草稿、审核意见和校验结果供诊断。
+
+循环轮数可在 `conf.yaml` 中修改：
+
+```yaml
+agent:
+  markdown_loop_limit: 100
+```
+
+该值会被限制在 1～100 之间，修改后重启 YFAgent 生效。
 
 所有文件位于当前会话目录，不会覆盖其他会话。
 

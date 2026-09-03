@@ -18,6 +18,7 @@ from ..agent.graph import create_graph
 from ..agent.prompts import CHAT_PROMPT, MARKDOWN_PROMPT, PLANNER_PROMPT, RESEARCH_PROMPT, REVIEW_PROMPT
 from ..config import load_config
 from ..config.models import invoke_with_fallback
+from ..errors import ValidationError
 from ..memory import MemoryEntry, MemoryStore
 from ..subagents.runner import run_subagents
 from ..tools.registry import ToolRegistry
@@ -33,6 +34,10 @@ class TaskRunner:
     """管理一个可恢复会话，并通过 LangGraph 调度业务 Agent。"""
 
     SUMMARY_INTERVAL_TURNS = 12
+    # Markdown generation is a bounded feedback loop: draft -> review -> validate -> revise.
+    # Keep the hard ceiling here so a prompt/model cannot accidentally create an
+    # unbounded document-generation task.
+    MARKDOWN_LOOP_LIMIT = 100
 
     def __init__(self, root: Path, session_id: str | None = None):
         self.root = Path(root).resolve()
@@ -210,30 +215,96 @@ class TaskRunner:
         workers = int(config.get("agent", {}).get("subagent_workers", 3))
         findings = run_subagents(self.root, questions, workers, self.progress, self.tool_registry)
         self.workspace.write_json("markdown_research.json", {"questions": questions, "findings": findings})
-        draft = self._call(
-            config,
-            "markdown",
-            self._system_prompt(markdown_common, MARKDOWN_PROMPT),
-            f"历史会话：\n{self.context()}\n\n用户要求：\n{query}\n\n调查结果：\n{json.dumps(findings, ensure_ascii=False, indent=2)}\n\n相关记忆：\n{self.memory.search(query)}\n\n请生成 Markdown 草稿。",
-            markdown_tools,
-        )
-        self.workspace.write_text("report_draft.md", draft)
-
         _, review_tools, review_common, review_config = create_review_agent(self.root, self.tool_registry)
-        review = self._call(review_config, "review", self._system_prompt(review_common, REVIEW_PROMPT), f"用户要求：\n{query}\n\n待审核草稿：\n{draft}", review_tools)
-        self.workspace.write_text("report_review.md", review)
 
-        final_content = self._call(
-            config,
-            "markdown",
-            self._system_prompt(markdown_common, MARKDOWN_PROMPT),
-            f"用户要求：\n{query}\n\n原始草稿：\n{draft}\n\n审核意见：\n{review}\n\n请修订并只返回最终 Markdown。",
-            markdown_tools,
+        # The loop deliberately includes both Markdown and Review agent calls.
+        # Each _call() can itself perform up to max_tool_turns search/MCP/tool
+        # calls, so every iteration can gather more evidence before revising.
+        configured_limit = config.get("agent", {}).get("markdown_loop_limit", self.MARKDOWN_LOOP_LIMIT)
+        try:
+            # Configuration controls the normal limit, while the class constant
+            # remains a safety ceiling of 100 iterations.
+            loop_limit = max(1, min(self.MARKDOWN_LOOP_LIMIT, int(configured_limit)))
+        except (TypeError, ValueError):
+            loop_limit = self.MARKDOWN_LOOP_LIMIT
+
+        draft = ""
+        review = ""
+        validation = {"valid": False, "issues": ["尚未生成文档"]}
+        for iteration in range(1, loop_limit + 1):
+            if not draft:
+                draft_request = (
+                    f"历史会话：\n{self.context()}\n\n"
+                    f"用户要求：\n{query}\n\n"
+                    f"调查结果：\n{json.dumps(findings, ensure_ascii=False, indent=2)}\n\n"
+                    f"相关记忆：\n{self.memory.search(query)}\n\n"
+                    "请生成 Markdown 草稿。资料不足时，使用可用的搜索、文件或 MCP 工具补齐证据。"
+                )
+            else:
+                draft_request = (
+                    f"用户要求：\n{query}\n\n"
+                    f"当前草稿：\n{draft}\n\n"
+                    f"上一轮审核意见：\n{review}\n\n"
+                    f"上一轮校验结果：\n{json.dumps(validation, ensure_ascii=False)}\n\n"
+                    "请逐项修复审核和校验指出的问题。必要时调用搜索、文件或 MCP 工具获取新证据；"
+                    "修订完成后只返回完整 Markdown，不要输出解释性前缀。"
+                )
+
+            draft = self._call(
+                config,
+                "markdown",
+                self._system_prompt(markdown_common, MARKDOWN_PROMPT),
+                draft_request,
+                markdown_tools,
+            )
+            self.workspace.write_text("report_draft.md", draft)
+
+            review = self._call(
+                review_config,
+                "review",
+                self._system_prompt(review_common, REVIEW_PROMPT),
+                f"用户要求：\n{query}\n\n待审核草稿（第 {iteration} 轮）：\n{draft}",
+                review_tools,
+            )
+            self.workspace.write_text("report_review.md", review)
+
+            validation = validate_markdown(draft)
+            validation["loop"] = iteration
+            validation["review_passed"] = self._review_passed(review)
+            self.workspace.write_json("report_validation.json", validation)
+            self.progress.update(
+                "markdown",
+                "accepted" if self._markdown_reliable(validation) else "needs_revision",
+                json.dumps({"loop": iteration, "validation": validation}, ensure_ascii=False),
+            )
+
+            if self._markdown_reliable(validation):
+                path = self.workspace.write_text("report.md", draft)
+                return TaskResult("Markdown 文档已完成研究、审核和修订。", "markdown", "file", path)
+
+        # Preserve the last draft/review/validation files for diagnosis, but do
+        # not claim success when the bounded reliability loop was exhausted.
+        raise ValidationError(
+            f"Markdown 文档在 {loop_limit} 轮内未通过审核或校验",
+            code="MARKDOWN_LOOP_LIMIT",
+            agent="markdown",
+            recoverable=False,
         )
-        validation = validate_markdown(final_content)
-        self.workspace.write_json("report_validation.json", validation)
-        path = self.workspace.write_text("report.md", final_content)
-        return TaskResult("Markdown 文档已完成研究、审核和修订。", "markdown", "file", path)
+
+    @staticmethod
+    def _review_passed(review: str) -> bool:
+        """Return True only for an explicit Review Agent '通过' conclusion."""
+        if not isinstance(review, str):
+            return False
+        normalized = review.replace("：", ":").replace(" ", "")
+        # Check the conclusion marker rather than any incidental occurrence of
+        # the word "通过" in the problem list or revision suggestions.
+        match = re.search(r"审核结论:(通过|需修改|不通过)", normalized)
+        return bool(match and match.group(1) == "通过")
+
+    @staticmethod
+    def _markdown_reliable(validation: dict) -> bool:
+        return bool(validation.get("valid")) and bool(validation.get("review_passed"))
 
     def _review(self, query: str) -> TaskResult:
         _, tools, common, config = create_review_agent(self.root, self.tool_registry)

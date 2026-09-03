@@ -71,6 +71,7 @@ agent:
   max_tool_result_chars: 12000
   subagent_max_turns: 8
   subagent_workers: 3
+  markdown_loop_limit: 50
   models:
     router: router
     chat: chat
